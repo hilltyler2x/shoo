@@ -35,8 +35,10 @@ import {
   type ScheduledNag,
   type Settings,
   type Shift,
+  type RoadKind,
   type TravelEstimate,
   type TripState,
+  roadsToAvoid,
 } from '../core';
 import { platform, type PermissionState, type ProOption, type TripEvent } from '../platform';
 
@@ -96,6 +98,8 @@ export interface ShooState {
   phase: Phase | null;
   trip: Trip;
   estimate: TravelEstimate | null;
+  /** Roads the user's rules skip for the plan on screen (asked for; estimate.avoided says what the route managed). */
+  avoiding: RoadKind[];
   origin: LatLng | null;
   originIsLive: boolean;
   nags: ScheduledNag[];
@@ -153,7 +157,8 @@ interface StoredReviews extends ReviewState {
   counted: string[];
 }
 
-const routeKey = (to: LatLng, mode: Settings['travelMode']) => `${mode}|${to.lat.toFixed(4)},${to.lng.toFixed(4)}`;
+const routeKey = (to: LatLng, mode: Settings['travelMode'], avoid: RoadKind[]) =>
+  `${mode}|${to.lat.toFixed(4)},${to.lng.toFixed(4)}${mode === 'drive' && avoid.length ? `|no-${avoid.join('-')}` : ''}`;
 
 export function useShoo(): ShooState {
   const [settings, setSettings] = useState<Settings>(() => migrateSettings(storage.load('settings', {})));
@@ -432,15 +437,21 @@ export function useShoo(): ShooState {
   const origin = trip.origin ?? fix ?? settings.home?.location ?? null;
   const dest = active?.destination?.location ?? null;
 
+  /** Roads the user's rules skip for a plan starting at `at`. Only when driving. */
+  const avoidFor = useCallback(
+    (at: number): RoadKind[] => (settings.travelMode === 'drive' ? roadsToAvoid(settings.avoid, at) : []),
+    [settings.travelMode, settings.avoid],
+  );
   const estimateFor = useCallback(
-    (to: LatLng): RouteCache | null => {
-      const r = routes[routeKey(to, settings.travelMode)];
+    (to: LatLng, at: number): RouteCache | null => {
+      const r = routes[routeKey(to, settings.travelMode, avoidFor(at))];
       if (!r || !origin || distanceMeters(r.from, origin) > 300) return null;
       return r;
     },
-    [routes, settings.travelMode, origin],
+    [routes, settings.travelMode, origin, avoidFor],
   );
-  const activeRoute = dest ? estimateFor(dest) : null;
+  const avoiding = active ? avoidFor(active.shift.start) : [];
+  const activeRoute = dest && active ? estimateFor(dest, active.shift.start) : null;
   const estimate = activeRoute?.estimate ?? null;
 
   const planFor = useCallback(
@@ -460,16 +471,16 @@ export function useShoo(): ShooState {
   const routing = useRef(false);
   const lastAttempt = useRef<Record<string, number>>({});
   const fetchRoute = useCallback(
-    (to: LatLng, departAt?: number) => {
+    (to: LatLng, avoid: RoadKind[], departAt?: number) => {
       if (!origin || routing.current || !passcodeOk) return;
-      const key = routeKey(to, settings.travelMode);
+      const key = routeKey(to, settings.travelMode, avoid);
       routing.current = true;
       lastAttempt.current[key] = Date.now();
       setRouteError('');
       const from = origin;
       const mode = settings.travelMode;
       api
-        .travelTime(from, to, mode, departAt)
+        .travelTime(from, to, mode, departAt, avoid)
         .then((estimate) => setRoutes((r) => ({ ...r, [key]: { estimate, from, to, mode, fetchedAt: Date.now() } })))
         .catch((e: Error) => setRouteError(e.message))
         .finally(() => {
@@ -480,8 +491,8 @@ export function useShoo(): ShooState {
     [origin, settings.travelMode, passcodeOk],
   );
   const refreshRoute = useCallback(() => {
-    if (dest) fetchRoute(dest, plan && plan.leaveAt > Date.now() ? plan.leaveAt : undefined);
-  }, [dest, plan, fetchRoute]);
+    if (dest) fetchRoute(dest, avoiding, plan && plan.leaveAt > Date.now() ? plan.leaveAt : undefined);
+  }, [dest, avoiding.join(), plan, fetchRoute]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!origin || routing.current) return;
@@ -489,18 +500,19 @@ export function useShoo(): ShooState {
     const upcoming = plans.filter((p) => p.destination && trips[p.shift.id]?.leftAt === undefined).slice(0, NAG_AHEAD);
     for (const p of upcoming) {
       const to = p.destination!.location;
-      const cached = estimateFor(to);
+      const avoid = avoidFor(p.shift.start);
+      const cached = estimateFor(to, p.shift.start);
       const isActive = p.shift.id === active?.shift.id;
       const soon = isActive && plan ? now > plan.getReadyAt - 2 * 60 * MINUTE : false;
       const maxAge = soon ? ROUTE_FRESH_SOON : ROUTE_FRESH_LATER;
       const stale = !cached || now - cached.fetchedAt > maxAge;
-      const key = routeKey(to, settings.travelMode);
+      const key = routeKey(to, settings.travelMode, avoid);
       if (stale && Date.now() - (lastAttempt.current[key] ?? 0) > 60_000) {
-        fetchRoute(to, isActive && plan && plan.leaveAt > Date.now() ? plan.leaveAt : undefined);
+        fetchRoute(to, avoid, isActive && plan && plan.leaveAt > Date.now() ? plan.leaveAt : undefined);
         return;
       }
     }
-  }, [plans, trips, origin, active, plan, now, estimateFor, fetchRoute, settings.travelMode]);
+  }, [plans, trips, origin, active, plan, now, estimateFor, avoidFor, fetchRoute, settings.travelMode]);
 
   // Did you leave? Did you make it?
   const setTrip = useCallback(
@@ -613,7 +625,7 @@ export function useShoo(): ShooState {
     const out: ScheduledNag[] = [];
     for (const p of plans.filter((p) => p.destination).slice(0, NAG_AHEAD)) {
       if (trips[p.shift.id]?.leftAt !== undefined) continue;
-      const route = estimateFor(p.destination!.location);
+      const route = estimateFor(p.destination!.location, p.shift.start);
       if (!route) continue;
       const leave = planFor(p, route.estimate.minutes);
       const schedule = buildNagSchedule(p.shift.id, leave, {
@@ -643,6 +655,7 @@ export function useShoo(): ShooState {
     phase,
     trip,
     estimate,
+    avoiding,
     origin,
     originIsLive,
     nags,

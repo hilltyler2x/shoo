@@ -1,4 +1,4 @@
-import type { LatLng, Place, TravelEstimate, TravelMode } from './core/types';
+import type { LatLng, Place, RoadKind, TravelEstimate, TravelMode } from './core/types';
 import { geocode as directGeocode, route as directRoute } from './providers';
 
 /**
@@ -127,11 +127,17 @@ export function searchPlaces(q: string): Promise<Place[]> {
   );
 }
 
-export function travelTime(from: LatLng, to: LatLng, mode: TravelMode, departAt?: number): Promise<TravelEstimate> {
+export function travelTime(
+  from: LatLng,
+  to: LatLng,
+  mode: TravelMode,
+  departAt?: number,
+  avoid: RoadKind[] = [],
+): Promise<TravelEstimate> {
   return viaServer(
     async () =>
-      (await call('/api/route', { method: 'POST', body: JSON.stringify({ from, to, mode, departAt }) })).json(),
-    () => directRoute(DIRECT, fetch, from, to, mode, departAt),
+      (await call('/api/route', { method: 'POST', body: JSON.stringify({ from, to, mode, departAt, avoid }) })).json(),
+    () => directRoute(DIRECT, fetch, from, to, mode, departAt, avoid),
   );
 }
 

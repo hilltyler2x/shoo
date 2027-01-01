@@ -85,6 +85,24 @@ export interface Settings {
   deviceCalendar: boolean;
   /** Places picked by hand for single plans, by plan id. Wins over everything else. */
   placeFor: Record<string, string>;
+  /** Roads to skip when driving, and when. Empty = take the fastest route. */
+  avoid: AvoidRule[];
+}
+
+export type RoadKind = 'highways' | 'tolls' | 'ferries';
+
+/**
+ * "Skip highways on weekdays 7:00 to 9:00." Matched against the time a plan
+ * starts. No from/to = all day on those days.
+ */
+export interface AvoidRule {
+  id: string;
+  roads: RoadKind[];
+  /** 0 = Sunday ... 6 = Saturday. */
+  days: number[];
+  /** "HH:MM", 24 hour, local time. */
+  from?: string;
+  to?: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -98,6 +116,7 @@ export const DEFAULT_SETTINGS: Settings = {
   calendars: [],
   deviceCalendar: false,
   placeFor: {},
+  avoid: [],
 };
 
 export type NagTier = 'gentle' | 'serious' | 'panic' | 'celebrate';
@@ -119,4 +138,6 @@ export interface TravelEstimate {
   /** True when the minutes include live traffic. */
   trafficAware: boolean;
   provider: string;
+  /** The kinds of road this route really stays off (checked, not just asked for). */
+  avoided?: RoadKind[];
 }
