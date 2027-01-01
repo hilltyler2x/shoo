@@ -1,4 +1,4 @@
-import { OCCASIONS, formatDuration, minutesLateIfLeavingAt, type LeavePlan, type Occasion, type Phase } from '../core';
+import { OCCASIONS, formatDuration, listRoads, minutesLateIfLeavingAt, type LeavePlan, type Occasion, type Phase } from '../core';
 import { MODE_LABEL, clock, dayLabel } from './format';
 import type { ShooState } from './useShoo';
 
@@ -71,9 +71,17 @@ export function Today({ shoo, goTo }: { shoo: ShooState; goTo: (tab: 'plans' | '
   }
 
   const { headline, sub } = describe(phase, plan, now, active.occasion, trip.arrivedAt);
+  const avoided = estimate?.avoided ?? [];
+  const missed = shoo.avoiding.filter((r) => !avoided.includes(r));
   const travelLine = estimate
-    ? `${estimate.minutes} min ${MODE_LABEL[settings.travelMode]} from ${shoo.originIsLive ? 'where you are' : trip.origin ? 'where you started' : 'home'}${estimate.trafficAware ? ' · live traffic' : ' · no live traffic'}`
+    ? `${estimate.minutes} min ${MODE_LABEL[settings.travelMode]} from ${shoo.originIsLive ? 'where you are' : trip.origin ? 'where you started' : 'home'}${estimate.trafficAware ? ' · live traffic' : ' · no live traffic'}${shoo.avoiding.length && avoided.length ? ` · avoiding ${listRoads(avoided)}` : ''}`
     : '';
+  const avoidNote =
+    estimate && missed.length
+      ? estimate.provider === 'estimate'
+        ? `Rough guess while the maps are out of reach, so Shoo can't promise no ${listRoads(missed)} yet.`
+        : `Couldn't find a way there without ${listRoads(missed)}, so this time includes them.`
+      : '';
   const todaysNags = nags.filter((n) => n.shiftId === active.shift.id);
 
   return (
@@ -127,6 +135,7 @@ export function Today({ shoo, goTo }: { shoo: ShooState; goTo: (tab: 'plans' | '
             Refresh
           </button>
         </p>
+        {avoidNote && <p className="hint">{avoidNote}</p>}
         {shoo.routeError && <p className="error">{shoo.routeError}</p>}
       </section>
 

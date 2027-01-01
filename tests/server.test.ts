@@ -65,7 +65,7 @@ describe('server', () => {
     });
     const app = createApp({ env: { GOOGLE_MAPS_API_KEY: 'secret' }, fetch });
     const res = await request(app).post('/api/route').send({ from: home, to: work, mode: 'drive' });
-    expect(res.body).toEqual({ minutes: 22, distanceMeters: 9800, trafficAware: true, provider: 'google' });
+    expect(res.body).toEqual({ minutes: 22, distanceMeters: 9800, trafficAware: true, provider: 'google', avoided: [] });
   });
 
   it('falls back to OSRM, then to an estimate, without a key', async () => {
@@ -82,6 +82,64 @@ describe('server', () => {
   it('validates route input', async () => {
     const res = await request(createApp({ env: {} })).post('/api/route').send({ from: home, mode: 'drive' });
     expect(res.status).toBe(400);
+    const bad = await request(createApp({ env: {} })).post('/api/route').send({ from: home, to: work, mode: 'drive', avoid: ['cops'] });
+    expect(bad.status).toBe(400);
+  });
+
+  it('asks Google to skip the roads the user picked', async () => {
+    let sent: Record<string, unknown> = {};
+    const fetch = fakeFetch((_url, init) => {
+      sent = JSON.parse(String(init?.body));
+      return json({ routes: [{ duration: '1800s', distanceMeters: 12000 }] });
+    });
+    const app = createApp({ env: { GOOGLE_MAPS_API_KEY: 'secret' }, fetch });
+    const res = await request(app).post('/api/route').send({ from: home, to: work, mode: 'drive', avoid: ['tolls', 'highways'] });
+    expect(sent.routeModifiers).toEqual({ avoidHighways: true, avoidTolls: true, avoidFerries: false });
+    expect(res.body.avoided).toEqual(['highways', 'tolls']);
+  });
+
+  it('never asks to skip roads when not driving', async () => {
+    let sent: Record<string, unknown> = {};
+    const fetch = fakeFetch((_url, init) => {
+      sent = JSON.parse(String(init?.body));
+      return json({ routes: [{ duration: '1800s', distanceMeters: 12000 }] });
+    });
+    const app = createApp({ env: { GOOGLE_MAPS_API_KEY: 'secret' }, fetch });
+    const res = await request(app).post('/api/route').send({ from: home, to: work, mode: 'transit', avoid: ['highways'] });
+    expect(sent.routeModifiers).toBeUndefined();
+    expect(res.body.avoided).toEqual([]);
+  });
+
+  it('skips one road class at a time with OSRM and only claims what the route really avoids', async () => {
+    const step = (classes: string[]) => ({ intersections: [{ classes }] });
+    const osrm = (duration: number, classes: string[][]) =>
+      json({ code: 'Ok', routes: [{ duration, distance: 9000, legs: [{ steps: classes.map(step) }] }] });
+
+    // Skipping highways also happens to dodge tolls: one request is enough.
+    const one = fakeFetch((url) => {
+      expect(url).toContain('exclude=motorway');
+      return osrm(900, [[], ['tunnel']]);
+    });
+    const a = await request(createApp({ env: {}, fetch: one })).post('/api/route').send({ from: home, to: work, mode: 'drive', avoid: ['tolls', 'highways'] });
+    expect(a.body).toMatchObject({ provider: 'osrm', avoided: ['highways', 'tolls'], minutes: 18 });
+    expect(one.calls).toHaveLength(1);
+
+    // No highways still means a toll road, and skipping tolls means a highway: keep the first.
+    const both = fakeFetch((url) => (url.includes('exclude=motorway') ? osrm(900, [['toll']]) : osrm(800, [['motorway']])));
+    const b = await request(createApp({ env: {}, fetch: both })).post('/api/route').send({ from: home, to: work, mode: 'drive', avoid: ['highways', 'tolls'] });
+    expect(b.body.avoided).toEqual(['highways']);
+    expect(both.calls).toHaveLength(2);
+
+    // A server that can't exclude at all: plain route, report what it happens to avoid.
+    const noExclude = fakeFetch((url) => (url.includes('exclude=') ? json({ code: 'InvalidValue' }, 400) : osrm(600, [['motorway']])));
+    const c = await request(createApp({ env: {}, fetch: noExclude })).post('/api/route').send({ from: home, to: work, mode: 'drive', avoid: ['highways', 'ferries'] });
+    expect(c.body.avoided).toEqual(['ferries']);
+  });
+
+  it('never claims to skip roads on a straight-line guess', async () => {
+    const down = fakeFetch(() => json({}, 503));
+    const est = await request(createApp({ env: {}, fetch: down })).post('/api/route').send({ from: home, to: work, mode: 'drive', avoid: ['highways'] });
+    expect(est.body).toMatchObject({ provider: 'estimate', avoided: [] });
   });
 
   it('geocodes through OpenStreetMap without a key', async () => {

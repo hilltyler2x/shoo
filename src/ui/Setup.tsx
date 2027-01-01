@@ -1,5 +1,18 @@
 import { useState } from 'react';
-import { FREE_PLACES, PLACE_KINDS, type Place, type PlaceKind, type SavedPlace, type TravelMode } from '../core';
+import {
+  FREE_PLACES,
+  PLACE_KINDS,
+  ROAD_KINDS,
+  describeRule,
+  listRoads,
+  sortRoads,
+  type AvoidRule,
+  type Place,
+  type PlaceKind,
+  type RoadKind,
+  type SavedPlace,
+  type TravelMode,
+} from '../core';
 import { PlaceSearch } from './PlaceSearch';
 import type { ShooState } from './useShoo';
 
@@ -63,6 +76,12 @@ export function Setup({ shoo }: { shoo: ShooState }) {
           onChange={(arriveEarlyMinutes) => update({ arriveEarlyMinutes })}
         />
       </section>
+
+      <AvoidRoads
+        rules={settings.avoid}
+        driving={settings.travelMode === 'drive'}
+        onChange={(avoid) => update({ avoid })}
+      />
 
       <section className="card">
         <h2>Nags</h2>
@@ -261,6 +280,109 @@ function BackgroundLocation({ shoo }: { shoo: ShooState }) {
           )}
         </>
       )}
+    </section>
+  );
+}
+
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+/** "Skip highways on weekdays 7 to 9": when Shoo plans a drive, it routes around these. */
+function AvoidRoads({ rules, driving, onChange }: { rules: AvoidRule[]; driving: boolean; onChange: (r: AvoidRule[]) => void }) {
+  const [roads, setRoads] = useState<RoadKind[]>(['highways']);
+  const [days, setDays] = useState<number[]>([0, 1, 2, 3, 4, 5, 6]);
+  const [allDay, setAllDay] = useState(true);
+  const [from, setFrom] = useState('07:00');
+  const [to, setTo] = useState('09:00');
+
+  const toggleDay = (d: number) => setDays((cur) => (cur.includes(d) ? cur.filter((x) => x !== d) : [...cur, d].sort()));
+  const toggleRoad = (r: RoadKind) =>
+    setRoads((cur) => (cur.includes(r) ? cur.filter((x) => x !== r) : sortRoads([...cur, r])));
+
+  return (
+    <section className="card">
+      <h2>Roads to skip</h2>
+      <p className="hint">
+        Not a highway person? Pick roads to stay off, always or only at certain times. Shoo plans the slower route
+        and tells you to leave earlier to match.
+      </p>
+      {!driving && <p className="hint">These only apply when you drive.</p>}
+      {rules.map((r) => (
+        <div key={r.id} className="row spread">
+          <span>
+            <strong>No {listRoads(r.roads)}</strong> · {describeRule(r, DAYS)}
+          </span>
+          <button className="link danger" onClick={() => onChange(rules.filter((x) => x.id !== r.id))}>
+            Remove
+          </button>
+        </div>
+      ))}
+      <div className="days roads" role="group" aria-label="Roads to skip">
+        {ROAD_KINDS.map((r) => (
+          <button
+            key={r.value}
+            type="button"
+            className={`day ${roads.includes(r.value) ? 'on' : ''}`}
+            aria-pressed={roads.includes(r.value)}
+            onClick={() => toggleRoad(r.value)}
+          >
+            <span aria-hidden="true">{r.icon}</span> {r.label}
+          </button>
+        ))}
+      </div>
+      <div className="days" role="group" aria-label="Days">
+        {DAYS.map((label, d) => (
+          <button
+            key={label}
+            type="button"
+            className={`day ${days.includes(d) ? 'on' : ''}`}
+            aria-pressed={days.includes(d)}
+            onClick={() => toggleDay(d)}
+          >
+            {label[0]}
+          </button>
+        ))}
+      </div>
+      <div className="days two" role="radiogroup" aria-label="When">
+        {[
+          { value: true, label: 'All day' },
+          { value: false, label: 'Certain hours' },
+        ].map((o) => (
+          <button
+            key={o.label}
+            type="button"
+            role="radio"
+            aria-checked={allDay === o.value}
+            className={`day ${allDay === o.value ? 'on' : ''}`}
+            onClick={() => setAllDay(o.value)}
+          >
+            {o.label}
+          </button>
+        ))}
+      </div>
+      {!allDay && (
+        <>
+          <div className="row">
+            <label className="field grow">
+              <span className="field-label">For plans starting from</span>
+              <input type="time" value={from} onChange={(e) => setFrom(e.target.value)} />
+            </label>
+            <label className="field grow">
+              <span className="field-label">Until</span>
+              <input type="time" value={to} onChange={(e) => setTo(e.target.value)} />
+            </label>
+          </div>
+          <p className="hint">Matched to when your plan starts. A window like 22:00 to 06:00 runs overnight.</p>
+        </>
+      )}
+      <button
+        className="btn"
+        disabled={roads.length === 0 || days.length === 0 || (!allDay && (!from || !to || from === to))}
+        onClick={() =>
+          onChange([...rules, { id: newId(), roads, days, ...(allDay ? {} : { from, to }) }])
+        }
+      >
+        Skip {roads.length ? listRoads(roads) : 'these'}
+      </button>
     </section>
   );
 }

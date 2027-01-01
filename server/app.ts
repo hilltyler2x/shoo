@@ -1,6 +1,7 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { isRoadKind } from '../src/core/avoid';
 import type { LatLng, TravelMode } from '../src/core/types';
 import { CalendarError, fetchCalendar, resolveHost, type Resolve } from './calendar';
 import { cors, rateLimit, requirePasscode } from './guards';
@@ -57,12 +58,12 @@ export function createApp({ env, fetch: fetchFn = fetch, resolve = resolveHost, 
   });
 
   api.post('/route', async (req, res) => {
-    const { from, to, mode, departAt } = req.body ?? {};
-    if (!isLatLng(from) || !isLatLng(to) || !MODES.includes(mode)) {
+    const { from, to, mode, departAt, avoid = [] } = req.body ?? {};
+    if (!isLatLng(from) || !isLatLng(to) || !MODES.includes(mode) || !Array.isArray(avoid) || !avoid.every(isRoadKind)) {
       res.status(400).json({ error: 'bad-request', message: 'Need from, to and mode.' });
       return;
     }
-    res.json(await route(env, fetchFn, from, to, mode, typeof departAt === 'number' ? departAt : undefined));
+    res.json(await route(env, fetchFn, from, to, mode, typeof departAt === 'number' ? departAt : undefined, avoid));
   });
 
   api.get('/calendar', async (req, res) => {
